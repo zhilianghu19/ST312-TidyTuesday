@@ -1,0 +1,295 @@
+---
+title: "Analysis"
+author: "Liam Hu"
+format: html
+---
+
+# Intro.
+
+This project uses the TidyTuesday dataset. My research question is: how do education level and age relate to people's interpretation of the term "likely", and whether there is an interaction effect between the two explantory variables.
+
+# Data Import
+
+The following codes load the package and our datasets
+
+```{r}
+library(tidyverse)
+judgements <- readr::read_csv('https://raw.githubusercontent.com/rfordatascience/tidytuesday/main/data/2026/2026-03-10/absolute_judgements.csv')
+
+metadata <- readr::read_csv('https://raw.githubusercontent.com/rfordatascience/tidytuesday/main/data/2026/2026-03-10/respondent_metadata.csv')
+```
+
+## Data inspection
+
+```{r}
+head(judgements)
+head(metadata)
+
+dim(judgements)
+dim(metadata)
+
+glimpse(judgements)
+glimpse(metadata)
+
+
+# Check categorical variables
+unique(judgements$term)
+
+table(metadata$education_level, useNA = "ifany")
+table(metadata$english_background, useNA = "ifany")
+table(metadata$age_band, useNA = "ifany")
+
+# Check missing values
+colSums(is.na(judgements))
+colSums(is.na(metadata))
+```
+
+## Data cleaning
+
+Here, the two datasets are merged by response_id, which identifies each respondent
+
+```{r}
+df <- left_join(judgements, metadata, by = "response_id")
+
+dim(df)
+head(df)
+```
+
+We are only interested in participants' judgements for the term likely, so we filter out other responses
+
+```{r}
+df_likely <- filter(df, term == "Likely")
+
+dim(df_likely)
+head(df_likely)
+
+# Check dumplicate
+anyDuplicated(df_likely$response_id)
+```
+
+To perform analysis, we need to remove missing values
+
+```{r}
+df_clean <- drop_na(df_likely, probability,
+                    education_level, age_band)
+
+# Sample size before removing missing values
+nrow(df_likely)
+
+# Sample size after removing missing values
+nrow(df_clean)
+```
+
+## Wrangling
+
+To perform two way ANOVA, we have to make sure observations exist in each category
+
+```{r}
+table(df_clean$education_level)
+
+table(df_clean$age_band)
+
+table(df_clean$education_level, df_clean$age_band)
+```
+
+### Regrouping
+
+Since some cells contain very few or even no observations, we need to combine some categories before conducting 2 way ANOVA
+
+```{r}
+df_analysis <- df_clean
+
+df_analysis$education_level[df_analysis$education_level == "Less than high school"] <- "High school or less"
+
+df_analysis$education_level[df_analysis$education_level == "High school"] <- "High school or less"
+
+table(df_analysis$education_level)
+
+df_analysis <- filter(df_analysis, age_band != "Under 18")
+
+df_analysis$age_band[df_analysis$age_band == "65-74"] <- "65+"
+
+df_analysis$age_band[df_analysis$age_band == "75+"] <- "65+"
+
+table(df_analysis$age_band)
+```
+
+We combine less than high school and high school into one category, exclude respondents under 18, and combine the 65-74 and 75+ elderly group
+
+We then check sample sizes for each cell
+
+```{r}
+table(df_analysis$education_level, df_analysis$age_band)
+
+nrow(df_analysis)
+```
+
+
+## EDA
+Covert them into factor data type so that them can be arranged in a meaningful order
+```{r}
+df_analysis$education_level <- factor(
+  df_analysis$education_level,
+  levels = c("High school or less",
+             "Some college",
+             "Bachelor",
+             "Postgraduate")
+)
+
+df_analysis$age_band<- factor(
+  df_analysis$age_band,
+  levels = c("18-24", "25-34", "35-44",
+             "45-54", "55-64", "65+")
+)
+```
+
+### Calculate statistics
+```{r}
+cell_summary <- df_analysis %>%
+  group_by(education_level, age_band) %>%
+  summarise(
+    n = n(), # Current sample size
+    mean_probability = mean(probability),
+    sd_probability = sd(probability)
+  )
+
+cell_summary
+```
+
+
+### Visualizations
+First, we want to know the distribution of probability by education level. We use baxplot because education level is a categorical variable
+```{r}
+ggplot(df_analysis,
+       aes(x = education_level, y = probability)) +
+  geom_boxplot() +
+  labs(
+    title = "Probability by education level",
+    x = "education level",
+    y = "probability"
+  ) +
+  theme_bw()
+```
+Seems like all four education levels have relatively the same probability, suggesting that education level may not have a significant effect on how people would interpret "likely"
+
+
+Second, we want to see if there is an interaction effect between education level and age
+
+```{r}
+interaction.plot(
+  x.factor = df_analysis$education_level,
+  trace.factor = df_analysis$age_band,
+  response = df_analysis$probability,
+  fun = mean,
+  type = "b",
+  xlab = "education level",
+  ylab = "probability (%)",
+  trace.label = "Age band",
+  col = 1:6,
+  pch = 1:6
+)
+```
+The interaction plot shows nonparallel and intersecting lines, suggesting that there is an interaction effect between education level and age. Therefore, a two way ANOVA to determine whether the interaction is statistically significant is justified. 
+
+
+### Check assumption for ANOVA
+#### Equal Variance
+```{r}
+max(cell_summary$sd_probability)
+
+min(cell_summary$sd_probability)
+
+max(cell_summary$sd_probability) /
+  min(cell_summary$sd_probability)
+```
+
+Fit the Interaction Model
+```{r}
+model <- aov(
+  probability ~ education_level * age_band,
+  data = df_analysis
+)
+```
+#### Normality of Residuals
+```{r}
+qqnorm(residuals(model))
+qqline(residuals(model), col = "red")
+```
+#### Residuals vs. Fitted Values
+```{r}
+plot(model, which = 1)
+```
+The equal variance and normality assumptions are not satisfied, but it's gonna happen anyways. 
+
+
+## Perform Two-Way ANOVA
+### Interaction effect
+We first need to perform a hypothesis test to determine the presence of interaction effect:
+
+- H_0: There is no interaction between education level and age.
+- H_: There is an interaction between education level and age.
+
+Set significance level = 0.05
+
+```{r}
+# the additive model
+model_additive <- aov(
+  probability ~ education_level + age_band,
+  data = df_analysis
+)
+
+# the interaction model
+model_interaction <- aov(
+  probability ~ education_level * age_band,
+  data = df_analysis
+)
+
+anova(model_additive, model_interaction)
+```
+The P-val is greater than 0.05. We fail to reject the null hypothesis. So theoretically, we proceed with the additive model, testing main effects.
+
+### Main effect of education level
+```{r}
+model_age <- aov(
+  probability ~ age_band,
+  data = df_analysis
+)
+
+anova(model_age, model_additive)
+```
+
+### Main effect of age
+```{r}
+model_education <- aov(
+  probability ~ education_level,
+  data = df_analysis
+)
+
+anova(model_education, model_additive)
+```
+
+
+At a significance level of 0.05, there is insufficient evidence of associatioon between age and probability, education level and probability, and interaction between education level and age. However, since the dataset is not balanced (each treatment has different sample sizes) and the ANOVA test didn't even satisfy the required conditions, the results should not be definite. 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
